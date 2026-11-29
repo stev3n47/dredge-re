@@ -190,17 +190,63 @@ static void *resolve_boardstate(void) {
     int n = mgo_il2cpp_find_instances_any(g_bs_klasses, g_n_bs_klasses, found, 16);
     if (n <= 0) return NULL;
 
-    int32_t st; int64_t sd, it;
+    // Collect every candidate that parses DICE_ROLL, with its key fields,
+    // so (a) we can pick the most-active one rather than just the first
+    // and (b) the log shows what other candidates look like — critical
+    // when the game keeps protobuf snapshots, UI previews, and event
+    // copies of BoardState alive next to the real gameplay one.
+    struct bs_cand {
+        void *bs;
+        int32_t st;
+        int32_t mult;
+        int32_t pos;
+        int64_t it;
+        int64_t sd;
+    };
+    struct bs_cand cands[16];
+    int nc = 0;
     for (int i = 0; i < n; i++) {
         if (found[i] == g_bs_bad) continue;
-        if (read_dice_rng(found[i], &st, &sd, &it)) {
-            g_bs_inst = found[i];
-            mgo_log("dice: BoardState %p chosen (candidate %d of %d)", found[i], i + 1, n);
-            return g_bs_inst;
+        int32_t st; int64_t sd, it;
+        if (!read_dice_rng(found[i], &st, &sd, &it)) continue;
+        cands[nc].bs   = found[i];
+        cands[nc].st   = st;
+        cands[nc].mult = *(int32_t *)((char *)found[i] + BS_ROLL_MULTIPLIER);
+        cands[nc].pos  = *(int32_t *)((char *)found[i] + BS_TOKEN_POSITION);
+        cands[nc].it   = it;
+        cands[nc].sd   = sd;
+        nc++;
+    }
+    if (nc == 0) {
+        mgo_log("dice: %d BoardState instance(s) found but none parses DICE_ROLL", n);
+        return NULL;
+    }
+
+    // Pick the most-active candidate: max (iter, state). A BoardState
+    // that the game is actively driving will have advanced its RandomState
+    // the furthest; stale snapshots and preview copies lag.
+    int pick = 0;
+    for (int i = 1; i < nc; i++) {
+        if (cands[i].it > cands[pick].it ||
+            (cands[i].it == cands[pick].it && cands[i].st > cands[pick].st)) {
+            pick = i;
         }
     }
-    mgo_log("dice: %d BoardState instance(s) found but none parses DICE_ROLL", n);
-    return NULL;
+
+    if (nc > 1) {
+        mgo_log("dice: %d BoardState candidate(s) parse DICE_ROLL — listing all:", nc);
+        for (int i = 0; i < nc; i++) {
+            mgo_log("dice:   cand[%d] %p st=%d mult=%d pos=%d it=%lld seed=%lld%s",
+                    i, cands[i].bs, cands[i].st, cands[i].mult, cands[i].pos,
+                    (long long)cands[i].it, (long long)cands[i].sd,
+                    i == pick ? "  <-- chosen (max iter/state)" : "");
+        }
+    } else {
+        mgo_log("dice: BoardState %p chosen (only 1 of %d parses DICE_ROLL)",
+                cands[pick].bs, n);
+    }
+    g_bs_inst = cands[pick].bs;
+    return g_bs_inst;
 }
 
 // ---------- prediction ----------------------------------------------------
